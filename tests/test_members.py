@@ -76,3 +76,20 @@ class GzipTests(unittest.TestCase):
             demo = cli('demo', '--json')
             self.assertEqual(demo.returncode, 0)
             self.assertTrue(json.loads(demo.stdout)['synthetic'])
+
+class ReplayTests(unittest.TestCase):
+    def test_nonadjacent_with_different_headers_and_empty(self):
+        from gzip_member_audit import repeated_members
+        source = BytesIO(b''.join(gzip.compress(data, mtime=i + 1)
+                                  for i, data in enumerate([b'abc', b'', b'def', b'abc', b'', b'abc'])))
+        self.assertEqual(repeated_members(audit(source)), [{'members': [1, 4, 6], 'extra_bytes': 6}])
+
+    def test_repeated_gate_is_opt_in(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'runs.gz'
+            path.write_bytes(gzip.compress(b'row') * 2)
+            for flags, expected in [([], 0), (['--fail-repeated'], 1)]:
+                result = subprocess.run([sys.executable, str(SCRIPT), 'inspect', str(path), '--json', *flags],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected)
+                self.assertEqual('repeated' in json.loads(result.stdout), bool(flags))

@@ -90,6 +90,17 @@ def compare(report, decoded, limit=DEFAULT_LIMIT):
             'matching_prefix_members': prefix}
 
 
+def repeated_members(report):
+    """Group nonempty members by decoded bytes, independent of gzip headers."""
+    groups = {}
+    for row in report['members']:
+        if row['decoded_bytes']:
+            key = (row['decoded_bytes'], row['decoded_sha256'])
+            groups.setdefault(key, []).append(row['member'])
+    return [{'members': ids, 'extra_bytes': size * (len(ids) - 1)}
+            for (size, _), ids in groups.items() if len(ids) > 1]
+
+
 def print_text(report):
     if report.get('synthetic'):
         print('Synthetic gzip decoder comparison')
@@ -97,6 +108,10 @@ def print_text(report):
     for row in report['members']:
         print(f"  #{row['member']} offset {row['offset']}: "
               f"{row['compressed_bytes']} compressed -> {row['decoded_bytes']} decoded bytes")
+    if 'repeated' in report:
+        print(f"Repeated payload groups: {len(report['repeated'])}")
+        for group in report['repeated']:
+            print(f"  Members {group['members']} repeat {group['extra_bytes']} extra decoded bytes")
     if report['trailing_zero_bytes']:
         print(f"Trailing zero padding: {report['trailing_zero_bytes']} bytes")
     if comparison := report.get('comparison'):
@@ -113,6 +128,8 @@ def main():
     sub = parser.add_subparsers(dest='command', required=True)
     inspect = sub.add_parser('inspect')
     inspect.add_argument('file', type=Path)
+    inspect.add_argument('--fail-repeated', action='store_true',
+                         help='flag identical nonempty decoded member payloads')
     inspect.add_argument('--decoded', type=Path, help='compare this decompressed file with the full stream')
     inspect.add_argument('--max-output', type=int, default=DEFAULT_LIMIT)
     for command in (inspect, sub.add_parser('demo')):
@@ -129,6 +146,8 @@ def main():
                 raise ValueError('Inputs must be readable regular files.')
             with args.file.open('rb') as stream:
                 report = audit(stream, args.max_output)
+            if args.fail_repeated:
+                report['repeated'] = repeated_members(report)
             if args.decoded is not None:
                 with args.decoded.open('rb') as stream:
                     report['comparison'] = compare(report, stream, args.max_output)
@@ -139,7 +158,8 @@ def main():
         print(json.dumps(report, indent=2))
     else:
         print_text(report)
-    return 1 if args.command == 'inspect' and not report.get('comparison', {}).get('passed', True) else 0
+    return 1 if args.command == 'inspect' and (
+        report.get('repeated') or not report.get('comparison', {}).get('passed', True)) else 0
 
 
 if __name__ == '__main__':
